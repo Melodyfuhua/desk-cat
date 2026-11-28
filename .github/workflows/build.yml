@@ -22,6 +22,11 @@ jobs:
         run: |
           $check = Start-Process -FilePath .\dist\DeskCat.exe -ArgumentList '--check-audio' -Wait -PassThru
           if ($check.ExitCode -ne 0) { throw "Audio check failed: $($check.ExitCode)" }
+      - name: Check idle sleep transitions
+        shell: powershell
+        run: |
+          $check = Start-Process -FilePath .\dist\DeskCat.exe -ArgumentList '--check-rest' -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw "Sleep check failed: $($check.ExitCode)" }
       - name: Package app
         shell: powershell
         run: Compress-Archive -Path .\dist\DeskCat.exe,.\dist\DeskCat.exe.config -DestinationPath .\dist\DeskCat-windows.zip

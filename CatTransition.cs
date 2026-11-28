@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -66,9 +66,10 @@ namespace DeskCat {
         static double Clamp(double x) { return Math.Max(0,Math.Min(1,x)); }
         static double Smooth(double x) { x=Clamp(x); return x*x*(3-2*x); }
         static double Mix(double a,double b,double x) { return a+(b-a)*x; }
-        double Edge(double sign) { return sign>0?sceneWidth+150:-150; }
+        double Edge(double sign) { return anchor.X+((sign>0?sceneWidth+150:-150)-anchor.X)/PetWindow.PetScale; }
         protected override void OnRender(DrawingContext d) { base.OnRender(d); Paint(d); }
         public void Paint(DrawingContext d) {
+            d.PushTransform(new ScaleTransform(PetWindow.PetScale,PetWindow.PetScale,anchor.X,anchor.Y));
             double t=Math.Max(0,Elapsed), dir=direction;
             double move=Smooth(t/1.25), stand=Smooth((t-1.6)/.55);
             double fur=Smooth((t-2.15)/.22);
@@ -129,11 +130,13 @@ namespace DeskCat {
                 Sparks(d,(oldX+newX)/2,anchor.Y-190,t);
             }
             if(t>=5.45) Bubble(d,"这里归我啦~",newX,Math.Max(28,newY-305),Math.Sin(Clamp((t-5.45)/.8)*Math.PI));
+            d.Pop();
         }
         void Bubble(DrawingContext d,string text,double x,double y,double opacity) {
             var ft=new FormattedText(text,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,new Typeface("Microsoft YaHei UI"),17,Brushes.DarkSlateGray,VisualTreeHelper.GetDpi(this).PixelsPerDip);
             double width=ft.Width+28;
-            x=Math.Max(width/2+8,Math.Min(sceneWidth-width/2-8,x));
+            double left=anchor.X-anchor.X/PetWindow.PetScale, right=anchor.X+(sceneWidth-anchor.X)/PetWindow.PetScale;
+            x=Math.Max(left+width/2+8,Math.Min(right-width/2-8,x));
             d.PushOpacity(Clamp(opacity));
             d.DrawRoundedRectangle(Brushes.FloralWhite,new Pen(Brushes.Tan,1),new Rect(x-width/2,y,width,35),12,12);
             d.DrawText(ft,new Point(x-ft.Width/2,y+5)); d.Pop();

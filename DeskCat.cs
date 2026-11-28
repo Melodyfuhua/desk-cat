@@ -13,6 +13,7 @@ using System.Windows.Threading;
 
 namespace DeskCat {
     public class PetWindow : Window {
+        public const double PetScale = .8;
         readonly CatCanvas cat = new CatCanvas();
         readonly Native.Hook keyboardCallback, mouseCallback;
         IntPtr keyboardHook, mouseHook;
@@ -23,6 +24,8 @@ namespace DeskCat {
         [STAThread] public static void Main(string[] args) {
             if(args.Length > 0 && args[0] == "--preview-switch") { SwitchPreview.Run(); return; }
             if(args.Length > 0 && args[0] == "--check-audio") { SwitchAudio.VerifyAssets(); return; }
+            if(args.Length > 0 && args[0] == "--check-rest") { CatRest.Verify(); return; }
+            if(args.Length > 0 && args[0] == "--preview-rest") { RestPreview.Run(); return; }
             bool created;
             using (var mutex = new System.Threading.Mutex(true, "Local\\DeskCat.Siamese", out created)) {
                 if (!created) return;
@@ -34,13 +37,13 @@ namespace DeskCat {
             }
         }
         public PetWindow() {
-            Title = "桌面猫"; Width = 460; Height = 500;
+            Title = "桌面猫"; Width = 460*PetScale; Height = 500*PetScale;
             WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
             AllowsTransparency = true; Background = Brushes.Transparent;
             Topmost = true; ShowInTaskbar = true; ShowActivated = false;
             Left = Math.Max(0, SystemParameters.WorkArea.Right - Width - 30);
             Top = Math.Max(0, SystemParameters.WorkArea.Bottom - Height - 14);
-            var layout = new Grid();
+            var layout = new Grid { Width=460, Height=500 };
             layout.Children.Add(cat);
             var choices = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0,0,0,13) };
             string[] breeds = { "暹罗猫", "蓝猫", "狸花猫" };
@@ -50,6 +53,7 @@ namespace DeskCat {
                 var button = new Button { Content = breeds[i], Width = 92, Height = 30, Margin = new Thickness(4,0,4,0), FontFamily = new FontFamily("Microsoft YaHei UI"), FontSize = 12, Cursor = Cursors.Hand, BorderThickness = new Thickness(1), Focusable = false };
                 button.Click += delegate {
                     if(switching != null || cat.Kind == kind) return;
+                    cat.NotifyActivity();
                     for(int j=0;j<buttons.Count;j++) StyleChoice(buttons[j],j==kind);
                     foreach(var choice in buttons) choice.IsEnabled = false;
                     Point anchor = cat.PointToScreen(new Point(228,400));
@@ -70,7 +74,7 @@ namespace DeskCat {
                 buttons.Add(button); choices.Children.Add(button);
             }
             layout.Children.Add(choices);
-            Content = layout;
+            Content = new Viewbox { Stretch=Stretch.Uniform, Child=layout };
             keyboardCallback = KeyboardEvent; mouseCallback = MouseEvent;
             var menu = new ContextMenu();
             var pause = new MenuItem { Header = "暂停同步" };
@@ -83,7 +87,8 @@ namespace DeskCat {
             reset.Click += delegate { Left = Math.Max(0, SystemParameters.WorkArea.Right - Width - 30); Top = Math.Max(0, SystemParameters.WorkArea.Bottom - Height - 14); };
             var exit = new MenuItem { Header = "退出桌面猫" };
             exit.Click += delegate { Close(); };
-            menu.Items.Add(pause); menu.Items.Add(top); menu.Items.Add(sound); menu.Items.Add(reset); menu.Items.Add(new Separator()); menu.Items.Add(exit);
+            var version = new MenuItem { Header = "版本 v" + AppVersion.Current, IsEnabled = false };
+            menu.Items.Add(pause); menu.Items.Add(top); menu.Items.Add(sound); menu.Items.Add(reset); menu.Items.Add(new Separator()); menu.Items.Add(version); menu.Items.Add(exit);
             cat.ContextMenu = menu;
             cat.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
                 if(cat.Transitioning) return;
@@ -110,6 +115,9 @@ namespace DeskCat {
                     Point local = cat.PointFromScreen(new Point(point.X, point.Y));
                     cat.Pointer = local;
                 }
+                var input = new Native.LASTINPUTINFO { cbSize=(uint)Marshal.SizeOf(typeof(Native.LASTINPUTINFO)) };
+                double idle=Native.GetLastInputInfo(ref input) ? unchecked((uint)Environment.TickCount-input.dwTime)/1000.0 : 0;
+                cat.UpdateRest(idle);
                 cat.InvalidateVisual();
             };
             Loaded += delegate { timer.Start(); };
@@ -126,6 +134,7 @@ namespace DeskCat {
             button.FontWeight = selected ? FontWeights.Bold : FontWeights.Normal;
         }
         IntPtr KeyboardEvent(int code, IntPtr message, IntPtr data) {
+            if(code>=0) cat.NotifyActivity();
             if (code >= 0 && !paused && (message.ToInt32() == 0x100 || message.ToInt32() == 0x104)) {
                 var key = (Native.KeyboardData)Marshal.PtrToStructure(data, typeof(Native.KeyboardData));
                 string label = KeyLabel(key);
@@ -162,6 +171,8 @@ namespace DeskCat {
             return null;
         }
         IntPtr MouseEvent(int code, IntPtr message, IntPtr data) {
+            if(code>=0) cat.NotifyActivity();
+            if(code>=0 && (message.ToInt32()==0x202 || message.ToInt32()==0x205 || message.ToInt32()==0x208)) cat.ReleaseMouse();
             if (code >= 0 && !paused) {
                 switch (message.ToInt32()) {
                     case 0x201: cat.ClickMouse("左键", true); break;
@@ -184,6 +195,13 @@ namespace DeskCat {
         public bool Paused;
         public int Kind;
         public bool Transitioning;
+        public readonly CatRest Rest = new CatRest();
+        double lastActivity, lastRestUpdate;
+        public void NotifyActivity() { lastActivity=Time; Rest.Wake(); }
+        public void UpdateRest(double systemIdle) {
+            double now=Time, delta=Math.Min(.1,Math.Max(0,now-lastRestUpdate)); lastRestUpdate=now;
+            Rest.Update(Math.Min(systemIdle,now-lastActivity),delta,Transitioning || mouseHeld);
+        }
         double Time { get { return clock.Elapsed.TotalSeconds; } }
         class Particle { public string Text; public double Born, X, Drift; public bool Mouse; }
         public void TypeKey(string text) { if(Transitioning) return; keyUntil = Time + .16; paw++; Add(text, false); }
@@ -236,16 +254,20 @@ namespace DeskCat {
         }
         protected override void OnRender(DrawingContext d) {
             base.OnRender(d);
-            double time = Time, breathe = Math.Sin(time * 2.2) * 1.5;
+            Paint(d,Time,Rest.Curl,Rest.Yawn);
+        }
+        public void Paint(DrawingContext d,double time,double curl,double yawn) {
+            double breathe = Math.Sin(time * (2.2-curl*.7)) * (1.5+curl*.6);
             bool typing = !Paused && time < keyUntil, clicking = !Paused && (mouseHeld || time < mouseUntil);
             Ellipse(d,"#14000000",237,427,185,14);
-            if(!Transitioning) DrawBody(d,time,breathe,0,0,false);
+            if(!Transitioning) DrawBody(d,time,breathe,0,0,false,curl,yawn);
             DrawDesk(d,typing,clicking);
-            if(!Transitioning) DrawPaws(d,typing,clicking,0);
+            if(!Transitioning) DrawPaws(d,typing,clicking,0,curl);
+            if(curl>.5 && !Transitioning) DrawSleepSigns(d,time,(curl-.5)*2);
             if(clicking) {
                 Line(d,"#53C2C7",2,376,369,383,365); Line(d,"#53C2C7",2,376,381,387,381);
             }
-            Text(d,Transitioning ? "猫咪正在交接地盘…" : Paused ? "已暂停 · 右键恢复" : new string[] { "SIAMESE / 暹罗", "BLUE CAT / 蓝猫", "TABBY / 狸花" }[Kind],11,"#788598",231,433,true);
+            Text(d,Transitioning ? "猫咪正在交接地盘…" : curl>.95 ? "睡着啦 · 动动鼠标叫醒" : yawn>.1 ? "哈啊～ 有点困了" : Paused ? "已暂停 · 右键恢复" : new string[] { "SIAMESE / 暹罗", "BLUE CAT / 蓝猫", "TABBY / 狸花" }[Kind],11,"#788598",231,433,true);
             if (time < 8) {
                 d.DrawRoundedRectangle(B("#EEFFFFFF"),null,new Rect(89,83,283,31),15,15);
                 Text(d,"拖动猫咪移动 · 右键菜单 · 双击暂停",11,"#68758D",230,91,true);
@@ -283,15 +305,39 @@ namespace DeskCat {
         public void DrawDeskPaws(DrawingContext d,int breed) {
             int saved=Kind; Kind=breed; DrawPaws(d,false,false,0); Kind=saved;
         }
-        void DrawBody(DrawingContext d,double time,double breathe,double standing,double fur,bool scared) {
+        void DrawBody(DrawingContext d,double time,double breathe,double standing,double fur,bool scared,double curl=0,double yawn=0) {
             // A soft silhouette and warm cream coat, with a Siamese seal-point mask.
 
-            Shape(d,"#766078","M 316,371 C 404,390 416,287 375,283 C 350,278 345,314 367,319 C 382,323 366,358 319,344 Z",null,0);
-            d.PushTransform(new ScaleTransform(1 - standing * .1,1 + standing * .16,228,400));
+            // Interpolate the upright silhouette into a low, feline sleeping loaf.
+            var tail=new StreamGeometry();
+            using(var g=tail.Open()) {
+                g.BeginFigure(P(316,371,316,350,curl),true,true);
+                g.BezierTo(P(404,390,370,394,curl),P(416,287,260,407,curl),P(375,283,218,388,curl),true,false);
+                g.BezierTo(P(350,278,193,379,curl),P(345,314,204,355,curl),P(367,319,226,366,curl),true,false);
+                g.BezierTo(P(382,323,282,390,curl),P(366,358,329,374,curl),P(319,344,319,344,curl),true,false);
+            }
+            d.DrawGeometry(B("#766078"),null,tail);
+            d.PushTransform(new ScaleTransform(1-standing*.1,1+standing*.16,228,400));
             d.PushTransform(new TranslateTransform(0,breathe-standing*18));
-            Ellipse(d,"#D4BC9B",232,339,85,73);
-            Ellipse(d,"#F2E3C8",225,326,72,77);
-            Ellipse(d,"#FFF0D7",225,344,47,51);
+            Ellipse(d,"#D4BC9B",Mix(232,238,curl),Mix(339,342,curl),Mix(85,112,curl),Mix(73,46,curl));
+            Ellipse(d,"#F2E3C8",Mix(225,246,curl),Mix(326,337,curl),Mix(72,101,curl),Mix(77,45,curl));
+            Ellipse(d,"#FFF0D7",Mix(225,234,curl),Mix(344,354,curl),Mix(47,78,curl),Mix(51,30,curl));
+            if(Kind==2 && curl>0) {
+                d.PushOpacity(curl);
+                Line(d,"#766455",5,281,306,276,326); Line(d,"#766455",5,306,313,298,334); Line(d,"#766455",5,325,326,314,342);
+                d.Pop();
+            }
+            d.PushTransform(new TranslateTransform(-54*curl,95*curl-6*yawn));
+            d.PushTransform(new ScaleTransform(1-.34*curl,1-.36*curl,228,225));
+            d.PushTransform(new RotateTransform(-12*curl-4*yawn,228,225));
+            DrawHead(d,time,fur,scared,curl,yawn);
+            d.Pop();d.Pop();d.Pop();
+            d.Pop();
+            d.Pop();
+        }
+        static double Mix(double a,double b,double t) { return a+(b-a)*t; }
+        static Point P(double ax,double ay,double bx,double by,double t) { return new Point(Mix(ax,bx,t),Mix(ay,by,t)); }
+        void DrawHead(DrawingContext d,double time,double fur,bool scared,double curl,double yawn) {
             Shape(d,"#F4E5CC","M 134,228 L 125,126 Q 124,112 139,121 L 190,155 L 265,155 L 318,119 Q 332,111 330,130 L 321,232 Z","#64515A",3);
             Shape(d,"#59444B","M 136,137 L 146,194 L 181,165 Z",null,0);
             Shape(d,"#B47D87","M 141,144 L 148,179 L 168,165 Z",null,0);
@@ -312,7 +358,7 @@ namespace DeskCat {
                 d.Pop();
             }
             bool blink = fur < .2 && time % 5.8 > 5.61;
-            Eye(d,184,224,blink); Eye(d,272,224,blink);
+            Eye(d,184,224,blink,Math.Max(curl,yawn*.88)); Eye(d,272,224,blink,Math.Max(curl,yawn*.88));
             Ellipse(d,"#AD8880",210,263,23,17); Ellipse(d,"#AD8880",246,263,23,17);
             Shape(d,"#3F303B","M 219,253 Q 228,249 237,253 Q 236,260 228,264 Q 220,260 219,253 Z",null,0);
             Line(d,"#49353E",2,228,263,228,269);
@@ -326,19 +372,41 @@ namespace DeskCat {
                 Ellipse(d,"#49353E",228,278,scared?13:9,scared?14:8);
                 Shape(d,"#FFF9EE","M 219,271 L 224,280 L 226,271 Z M 231,271 L 234,280 L 238,271 Z",null,0);
             }
-            d.Pop();
-            d.Pop();
+            if(yawn>.02) {
+                Ellipse(d,"#49353E",228,277,8+12*yawn,2+22*yawn);
+                Ellipse(d,"#C98F9E",228,279+12*yawn,7*yawn,4*yawn);
+            }
         }
-        void DrawPaws(DrawingContext d,bool typing,bool clicking,double standing) {
+        void DrawSleepSigns(DrawingContext d,double time,double opacity) {
+            for(int i=0;i<3;i++) {
+                double phase=(time*.35+i/3.0)%1;
+                d.PushOpacity(opacity*Math.Sin(phase*Math.PI)*.85);
+                Text(d,i==2?"Z":"z",15+phase*12,"#8490AC",270+phase*47,270-phase*90,true);
+                d.Pop();
+            }
+        }
+        void DrawPaws(DrawingContext d,bool typing,bool clicking,double standing,double curl=0) {
             // Both paws reach the desk; the right paw taps the mouse on each click.
-            double leftY = standing > 0 ? 356-standing*80 : (typing && paw%2==0 ? 367 : 356);
-            double rightY = standing > 0 ? 351-standing*72 : (clicking ? 384 : (typing && paw%2==1 ? 369 : 351));
-            Shape(d,"#E4D1B3","M 164,312 Q 143,319 146,"+(leftY-3).ToString(CultureInfo.InvariantCulture)+" Q 167,"+(leftY+22).ToString(CultureInfo.InvariantCulture)+" 190,"+leftY.ToString(CultureInfo.InvariantCulture)+" L 193,331 Z",null,0);
-            Ellipse(d,"#70565A",168,leftY,24,15);
-            for(int i=0;i<3;i++) Line(d,"#493C49",1,158+i*9,leftY+4,158+i*9,leftY+9);
-            double rightX = standing > 0 ? 290 : (typing && !clicking ? 253 : 346);
-            Shape(d,"#E4D1B3","M 273,312 Q 315,314 "+(rightX+15).ToString(CultureInfo.InvariantCulture)+","+(rightY-8).ToString(CultureInfo.InvariantCulture)+" L "+(rightX-18).ToString(CultureInfo.InvariantCulture)+","+(rightY+5).ToString(CultureInfo.InvariantCulture)+" Q 286,352 262,337 Z",null,0);
-            Ellipse(d,"#70565A",rightX,rightY,23,14);
+            if(curl>0) {
+                d.PushOpacity(curl);
+                Shape(d,"#766078","M 320,335 C 353,350 338,384 299,388 C 270,394 235,387 218,379 C 208,373 214,360 228,362 C 264,377 308,378 317,357 Q 320,349 313,345 Z",null,0);
+                d.Pop();
+            }
+            double leftX=Mix(168,159,curl);
+            double leftY=Mix(standing>0?356-standing*80:(typing&&paw%2==0?367:356),365,curl);
+            double rightY=Mix(standing>0?351-standing*72:(clicking?384:(typing&&paw%2==1?369:351)),367,curl);
+            Shape(d,"#E4D1B3",String.Format(CultureInfo.InvariantCulture,
+                "M {0},{1} Q {2},{3} {4},{5} Q {6},{7} {8},{9} L {10},{11} Z",
+                Mix(164,158,curl),Mix(312,355,curl),Mix(143,144,curl),Mix(319,352,curl),leftX-22,leftY-3,
+                leftX-1,leftY+22*(1-curl),leftX+22,leftY,Mix(193,177,curl),Mix(331,355,curl)),null,0);
+            Ellipse(d,"#70565A",leftX,leftY,24,15-3*curl);
+            for(int i=0;i<3;i++) Line(d,"#493C49",1,leftX-10+i*9,leftY+4,leftX-10+i*9,leftY+9);
+            double rightX=Mix(standing>0?290:(typing&&!clicking?253:346),202,curl);
+            Shape(d,"#E4D1B3",String.Format(CultureInfo.InvariantCulture,
+                "M {0},{1} Q {2},{3} {4},{5} L {6},{7} Q {8},{9} {10},{11} Z",
+                Mix(273,218,curl),Mix(312,350,curl),Mix(315,230,curl),Mix(314,350,curl),rightX+15,rightY-8,
+                rightX-18,rightY+5,Mix(286,220,curl),Mix(352,367,curl),Mix(262,210,curl),Mix(337,357,curl)),null,0);
+            Ellipse(d,"#70565A",rightX,rightY,23,14-2*curl);
             for(int i=0;i<3;i++) Line(d,"#493C49",1,rightX-10+i*9,rightY+3,rightX-10+i*9,rightY+8);
         }
         public void DrawActor(DrawingContext d,int breed,Point feet,double scale,double standing,double fur,double tilt,double time,int facing,bool scared) {
@@ -354,8 +422,15 @@ namespace DeskCat {
             d.Pop();d.Pop();d.Pop();d.Pop();
             Pointer=savedPointer; Kind=saved;
         }
-        void Eye(DrawingContext d,double x,double y,bool blink) {
-            if(blink) { Line(d,"#352F40",4,x-21,y,x+21,y); return; }
+        void Eye(DrawingContext d,double x,double y,bool blink,double sleepy=0) {
+            if(sleepy>.95) {
+                var arc=new StreamGeometry();
+                using(var g=arc.Open()) { g.BeginFigure(new Point(x-20,y),false,false); g.QuadraticBezierTo(new Point(x,y+12),new Point(x+20,y),true,false); }
+                d.DrawGeometry(null,new Pen(B("#49353E"),3) { StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round },arc);
+                return;
+            }
+            d.PushTransform(new ScaleTransform(1,Math.Max(.08,1-sleepy*.9),x,y));
+            if(blink) { Line(d,"#352F40",4,x-21,y,x+21,y); d.Pop(); return; }
             Ellipse(d,"#332F42",x,y,26,23);
             Ellipse(d,"#D6F4F5",x,y,23,20);
             double dx=Pointer.X-x, dy=Pointer.Y-y;
@@ -364,11 +439,14 @@ namespace DeskCat {
             Ellipse(d,"#53B9D9",px,py,13,17); Ellipse(d,"#286F9E",px,py+1,9,13);
             Ellipse(d,"#172A43",px,py,5.7,13); Ellipse(d,"#FFFFFF",px-4,py-6,4.5,5);
             Ellipse(d,"#B6F4FC",px+5,py+6,2,2);
+            d.Pop();
         }
     }
     static class Native {
         public delegate IntPtr Hook(int code,IntPtr message,IntPtr data);
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X,Y; }
+        [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize,dwTime; }
+        [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
         [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
         [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor,rcWork; public uint flags; }
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT point,uint flags);

@@ -10,7 +10,7 @@ $soundResources = @(
     "/resource:$PSScriptRoot\assets\sounds\hiss.wav,DeskCat.Sound.hiss"
     "/resource:$PSScriptRoot\assets\sounds\scared.wav,DeskCat.Sound.scared"
 )
-& $compiler @soundResources /nologo /target:winexe /optimize+ /platform:anycpu /out:"$output\DeskCat.exe" /reference:"$wpf\PresentationCore.dll" /reference:"$wpf\PresentationFramework.dll" /reference:"$wpf\WindowsBase.dll" /reference:"$framework\System.Xaml.dll" "$PSScriptRoot\DeskCat.cs" "$PSScriptRoot\CatTransition.cs" "$PSScriptRoot\CatAudio.cs"
+& $compiler @soundResources /nologo /target:winexe /optimize+ /platform:anycpu /out:"$output\DeskCat.exe" /reference:"$wpf\PresentationCore.dll" /reference:"$wpf\PresentationFramework.dll" /reference:"$wpf\WindowsBase.dll" /reference:"$framework\System.Xaml.dll" "$PSScriptRoot\DeskCat.cs" "$PSScriptRoot\CatTransition.cs" "$PSScriptRoot\CatAudio.cs" "$PSScriptRoot\CatRest.cs" "$PSScriptRoot\AssemblyInfo.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DeskCat.exe.config') -Destination $output -Force
 Write-Output "Built: $output\DeskCat.exe"
