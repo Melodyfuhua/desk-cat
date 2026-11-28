@@ -1,0 +1,12 @@
+/dist/
+/build/
+__pycache__/
+*.py[cod]
+startup-error.txt
+.vs/
+.vscode/
+.env
+.env.*
+!.env.example
+*.pfx
+*.key

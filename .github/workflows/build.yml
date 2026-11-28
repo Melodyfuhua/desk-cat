@@ -1,0 +1,32 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build executable
+        shell: powershell
+        run: .\build.ps1
+      - name: Check embedded audio
+        shell: powershell
+        run: |
+          $check = Start-Process -FilePath .\dist\DeskCat.exe -ArgumentList '--check-audio' -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw "Audio check failed: $($check.ExitCode)" }
+      - name: Package app
+        shell: powershell
+        run: Compress-Archive -Path .\dist\DeskCat.exe,.\dist\DeskCat.exe.config -DestinationPath .\dist\DeskCat-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskCat-windows
+          path: dist/DeskCat-windows.zip
+          if-no-files-found: error
